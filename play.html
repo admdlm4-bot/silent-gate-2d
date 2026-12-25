@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>بوابة الصمت - Silent Gate</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #06090d; color: #e8eef5; font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    #gameCanvas { display: block; width: 100vw; height: 100vh; background: #080c11; }
+
+    #hud {
+      position: fixed; top: 8px; left: 8px; right: 8px; z-index: 10;
+      display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between;
+      pointer-events: none; font-size: 12px;
+    }
+    .pill {
+      background: rgba(12, 18, 26, 0.85); border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 999px; padding: 5px 10px; backdrop-filter: blur(4px);
+    }
+    #toast {
+      position: fixed; top: 52px; left: 50%; transform: translateX(-50%); z-index: 12;
+      background: rgba(20, 12, 14, 0.92); border: 1px solid rgba(255, 90, 90, 0.45);
+      color: #ffd6d6; padding: 6px 14px; border-radius: 10px; font-size: 13px;
+      pointer-events: none; opacity: 0; transition: opacity 0.25s;
+    }
+
+    #controls {
+      position: fixed; bottom: 12px; left: 12px; right: 12px; z-index: 10;
+      display: flex; justify-content: space-between; align-items: flex-end; pointer-events: none;
+    }
+    .dpad {
+      display: grid; grid-template-columns: 54px 54px 54px; grid-template-rows: 54px 54px 54px;
+      gap: 4px; pointer-events: auto;
+    }
+    .btn {
+      background: rgba(18, 26, 38, 0.86); color: #eef5fc;
+      border: 1px solid rgba(255,255,255,0.18); border-radius: 12px;
+      font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+      pointer-events: auto; cursor: pointer;
+    }
+    .btn:active { transform: scale(0.95); background: rgba(79, 195, 247, 0.25); }
+    .actions { display: grid; grid-template-columns: repeat(2, 74px); gap: 8px; }
+    .actions .btn { height: 52px; }
+
+    #overlay {
+      position: fixed; inset: 0; z-index: 20; background: rgba(5, 8, 12, 0.92);
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; text-align: center; padding: 20px;
+    }
+    #overlay.show { display: flex; }
+    #overlay button {
+      padding: 10px 22px; border-radius: 10px; border: none; cursor: pointer;
+      background: #4fc3f7; color: #061018; font-weight: 800; font-size: 15px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="hud">
+    <div class="pill" id="hudDay">اليوم 1/6</div>
+    <div class="pill" id="hudPhase">نهار • 60s</div>
+    <div class="pill" id="hudHp">❤️ 100</div>
+    <div class="pill" id="hudRes">🌲0 🪨0 🪢0</div>
+    <div class="pill" id="hudGear">🪓لا 💊0 🔑0</div>
+  </div>
+  <div id="toast"></div>
+
+  <div id="controls">
+    <div class="dpad">
+      <div></div><button class="btn" data-dir="up">▲</button><div></div>
+      <button class="btn" data-dir="left">◀</button><div class="btn" id="btnHide">🛏️</div><button class="btn" data-dir="right">▶</button>
+      <div></div><button class="btn" data-dir="down">▼</button><div></div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btnAttack">🪓 ضرب</button>
+      <button class="btn" id="btnInteract">🖐️ تفاعل</button>
+      <button class="btn" id="btnCraft">🛠️ صنع</button>
+      <button class="btn" id="btnMic">🎤 صوت</button>
+    </div>
+  </div>
+
+  <div id="overlay">
+    <h2 id="overlayTitle">انتهت اللعبة</h2>
+    <p id="overlayDesc"></p>
+    <button id="btnRestart">إعادة المحاولة</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const WORLD = { w: 1800, h: 1400 };
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const toastEl = document.getElementById('toast');
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.style.opacity = 1;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => (toastEl.style.opacity = 0), 2200);
+    }
+
+    // عالم اللعبة
+    const house = { x: 760, y: 620, w: 280, h: 210, door: { x: 880, y: 815, w: 40, h: 18 } };
+    const bed = { x: 790, y: 655, w: 72, h: 42 };
+    const fridge = { x: 970, y: 655, w: 46, h: 46 };
+    const lake = { x: 350, y: 980, rx: 190, ry: 120 };
+    const gate = { x: 850, y: 70, w: 100, h: 48 };
+
+    const lilies = Array.from({ length: 9 }, (_, i) => ({
+      x: lake.x - 120 + (i % 3) * 120 + (Math.random() * 30 - 15),
+      y: lake.y - 60 + Math.floor(i / 3) * 60 + (Math.random() * 20 - 10),
+      r: 14 + Math.random() * 6,
+      phase: Math.random() * Math.PI * 2
+    }));
+
+    const trees = [];
+    for (let i = 0; i < 68; i++) {
+      const tx = 80 + Math.random() * (WORLD.w - 160);
+      const ty = 150 + Math.random() * (WORLD.h - 230);
+      const inHouse = tx > house.x - 50 && tx < house.x + house.w + 50 && ty > house.y - 50 && ty < house.y + house.h + 50;
+      const inLake = ((tx - lake.x) ** 2) / ((lake.rx + 55) ** 2) + ((ty - lake.y) ** 2) / ((lake.ry + 55) ** 2) < 1;
+      const inGate = Math.abs(tx - (gate.x + gate.w / 2)) < 110 && ty < 240;
+      if (!inHouse && !inLake && !inGate) {
+        trees.push({ x: tx, y: ty, r: 22 + Math.random() * 10 });
+      }
+    }
+
+    const resources = [];
+    function spawnResources() {
+      resources.length = 0;
+      const types = ['wood', 'stone', 'rope'];
+      for (let i = 0; i < 36; i++) {
+        resources.push({
+          x: 120 + Math.random() * (WORLD.w - 240),
+          y: 220 + Math.random() * (WORLD.h - 300),
+          type: types[i % 3],
+          taken: false
+        });
+      }
+    }
+    spawnResources();
+
+    const state = {
+      day: 1, maxDays: 6,
+      isNight: false, phaseTimer: 60,
+      hp: 100, wood: 0, stone: 0, rope: 0,
+      hasAxe: false, meds: 0, hasKey: false,
+      hiding: false, lakeTimer: 0, attackAnim: 0,
+      intruding: false, intrusionTimer: 0,
+      micEnabled: false, micLevel: 0,
+      gameOver: false, won: false
+    };
+
+    const player = { x: 900, y: 880, r: 16, speed: 210, facing: 0 };
+    const monsters = [];
+
+    function spawnNightMonsters() {
+      monsters.length = 0;
+      const spots = [
+        { x: 250, y: 260 },
+        { x: 1550, y: 320 },
+        { x: 1450, y: 1120 }
+      ];
+      spots.forEach((s, idx) => {
+        monsters.push({ x: s.x, y: s.y, r: 18, hp: 3, speed: 125 + state.day * 8, inside: idx === 0, hitCooldown: 0 });
+      });
+      state.intruding = true;
+      state.intrusionTimer = 4;
+      showToast('حلّ الليل! وحش يقترب من المنزل، اختبئ تحت السرير ولا تصدر صوتاً!');
+    }
+
+    // إدخال لوحة المفاتيح واللمس
+    const keys = {};
+    const touchDirs = { up: false, down: false, left: false, right: false };
+
+    window.addEventListener('keydown', (e) => {
+      keys[e.key.toLowerCase()] = true;
+      if (e.code === 'Space') doAttack();
+      if (e.key.toLowerCase() === 'e') doInteract();
+      if (e.key.toLowerCase() === 'c') doCraft();
+    });
+    window.addEventListener('keyup', (e) => (keys[e.key.toLowerCase()] = false));
+
+    document.querySelectorAll('[data-dir]').forEach((btn) => {
+      const dir = btn.dataset.dir;
+      const set = (v) => (e) => { e.preventDefault(); touchDirs[dir] = v; };
+      btn.addEventListener('pointerdown', set(true));
+      btn.addEventListener('pointerup', set(false));
+      btn.addEventListener('pointercancel', set(false));
+      btn.addEventListener('pointerleave', set(false));
+    });
+
+    function doHideToggle() {
+      const nearBed = Math.hypot(player.x - (bed.x + bed.w / 2), player.y - (bed.y + bed.h / 2)) < 90;
+      if (!state.hiding && !nearBed) {
+        showToast('اقترب من السرير داخل المنزل للاختباء.');
+        return;
+      }
+      state.hiding = !state.hiding;
+      showToast(state.hiding ? 'أنت مختبئ تحت السرير... التزم الصمت!' : 'خرجت من تحت السرير.');
+    }
+
+    function doAttack() {
+      if (state.hiding || state.gameOver) return;
+      state.attackAnim = 0.22;
+      const range = state.hasAxe ? 72 : 46;
+      const dmg = state.hasAxe ? 2 : 1;
+      let hitAny = false;
+      for (const m of monsters) {
+        if (m.hp <= 0) continue;
+        if (Math.hypot(m.x - player.x, m.y - player.y) <= range + m.r) {
+          m.hp -= dmg;
+          hitAny = true;
+          if (m.hp <= 0 && Math.random() < 0.65 && !state.hasKey) {
+            state.hasKey = true;
+            showToast('التقطت مفتاح البوابة! توجه إلى البوابة العلوية.');
+          }
+        }
+      }
+      if (!hitAny && !state.hasAxe) showToast('الضربة ضعيفة؛ اصنع فأساً (3 خشب + 2 حجر).');
+    }
+
+    function doInteract() {
+      if (state.gameOver) return;
+      // الثلاجة
+      if (Math.hypot(player.x - (fridge.x + fridge.w / 2), player.y - (fridge.y + fridge.h / 2)) < 75) {
+        if (state.meds > 0) {
+          state.meds--;
+          state.hp = Math.min(100, state.hp + 30);
+          showToast('استخدمت دواءً من الثلاجة (+30 HP).');
+        } else {
+          state.hp = Math.min(100, state.hp + 10);
+          showToast('وجدت بقايا طعام في الثلاجة (+10 HP).');
+        }
+        return;
+      }
+      // الموارد
+      for (const r of resources) {
+        if (!r.taken && Math.hypot(player.x - r.x, player.y - r.y) < 42) {
+          r.taken = true;
+          if (r.type === 'wood') state.wood++;
+          if (r.type === 'stone') state.stone++;
+          if (r.type === 'rope') state.rope++;
+          showToast(`جمعت ${r.type === 'wood' ? 'خشباً' : r.type === 'stone' ? 'حجراً' : 'حبلاً'}.`);
+          return;
+        }
+      }
+      // البوابة
+      if (Math.hypot(player.x - (gate.x + gate.w / 2), player.y - (gate.y + gate.h / 2)) < 90) {
+        if (state.hasKey) {
+          endGame(true, 'فتحت بوابة الصمت ونجوت خلال 6 أيام!');
+        } else {
+          showToast('البوابة مقفلة! اهزم وحشاً ليلياً للحصول على المفتاح.');
+        }
+      }
+    }
+
+    function doCraft() {
+      if (state.gameOver) return;
+      if (!state.hasAxe && state.wood >= 3 && state.stone >= 2) {
+        state.wood -= 3; state.stone -= 2; state.hasAxe = true;
+        showToast('تم صنع الفأس! هجومك أصبح أقوى.');
+      } else if (state.wood >= 2 && state.rope >= 1) {
+        state.wood -= 2; state.rope -= 1; state.meds++;
+        showToast('تم صنع دواء (+30 HP).');
+      } else {
+        showToast('تحتاج: فأس (3 خشب + 2 حجر) أو دواء (2 خشب + 1 حبل).');
+      }
+    }
+
+    async function enableMic() {
+      if (state.micEnabled) {
+        showToast('الميكروفون مفعّل بالفعل.');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        state.micEnabled = true;
+        showToast('تم تفعيل الميكروفون! ابقَ صامتاً أثناء الاختباء.');
+
+        const tickMic = () => {
+          if (!state.micEnabled) return;
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i];
+          state.micLevel = sum / data.length;
+          requestAnimationFrame(tickMic);
+        };
+        tickMic();
+      } catch {
+        showToast('تعذر تشغيل الميكروفون (تأكد من HTTPS ومنح الإذن).');
+      }
+    }
+
+    document.getElementById('btnHide').addEventListener('pointerdown', (e) => { e.preventDefault(); doHideToggle(); });
+    document.getElementById('btnAttack').addEventListener('pointerdown', (e) => { e.preventDefault(); doAttack(); });
+    document.getElementById('btnInteract').addEventListener('pointerdown', (e) => { e.preventDefault(); doInteract(); });
+    document.getElementById('btnCraft').addEventListener('pointerdown', (e) => { e.preventDefault(); doCraft(); });
+    document.getElementById('btnMic').addEventListener('pointerdown', (e) => { e.preventDefault(); enableMic(); });
+
+    function endGame(won, msg) {
+      state.gameOver = true;
+      state.won = won;
+      document.getElementById('overlayTitle').textContent = won ? 'نجوت!' : 'انتهت اللعبة';
+      document.getElementById('overlayDesc').textContent = msg;
+      document.getElementById('overlay').classList.add('show');
+    }
+
+    document.getElementById('btnRestart').addEventListener('click', () => location.reload());
+
+    function hitsTree(x, y, r) {
+      return trees.some((t) => Math.hypot(x - t.x, y - t.y) < t.r + r - 6);
+    }
+
+    function update(dt) {
+      if (state.gameOver) return;
+      state.attackAnim = Math.max(0, state.attackAnim - dt);
+
+      // دورة النهار والليل
+      state.phaseTimer -= dt;
+      if (state.phaseTimer <= 0) {
+        if (!state.isNight) {
+          state.isNight = true;
+          state.phaseTimer = 45;
+          spawnNightMonsters();
+        } else {
+          state.isNight = false;
+          state.intruding = false;
+          monsters.length = 0;
+          if (state.day >= state.maxDays) {
+            endGame(false, 'مرّت 6 أيام ولم تفتح البوابة.');
+            return;
+          }
+          state.day++;
+          state.phaseTimer = 60;
+          spawnResources();
+          showToast(`بدأ اليوم ${state.day} من ${state.maxDays}.`);
+        }
+      }
+
+      // حركة اللاعب
+      if (!state.hiding) {
+        let dx = 0, dy = 0;
+        if (keys['w'] || keys['arrowup'] || touchDirs.up) dy -= 1;
+        if (keys['s'] || keys['arrowdown'] || touchDirs.down) dy += 1;
+        if (keys['a'] || keys['arrowleft'] || touchDirs.left) dx -= 1;
+        if (keys['d'] || keys['arrowright'] || touchDirs.right) dx += 1;
+        if (dx || dy) {
+          const len = Math.hypot(dx, dy);
+          dx /= len; dy /= len;
+          player.facing = Math.atan2(dy, dx);
+          const nx = Math.max(24, Math.min(WORLD.w - 24, player.x + dx * player.speed * dt));
+          const ny = Math.max(24, Math.min(WORLD.h - 24, player.y + dy * player.speed * dt));
+          if (!hitsTree(nx, player.y, player.r)) player.x = nx;
+          if (!hitsTree(player.x, ny, player.r)) player.y = ny;
+        }
+      }
+
+      // البحيرة والتجمد بعد 20 ثانية
+      const inLake = ((player.x - lake.x) ** 2) / (lake.rx ** 2) + ((player.y - lake.y) ** 2) / (lake.ry ** 2) < 1;
+      if (inLake && !state.hiding) {
+        state.lakeTimer += dt;
+        if (state.lakeTimer > 20) {
+          state.hp -= 12 * dt;
+          if (Math.random() < 0.03) showToast('البحيرة متجمدة! تتعرض للبرد.');
+        }
+      } else {
+        state.lakeTimer = Math.max(0, state.lakeTimer - dt * 2);
+      }
+
+      // ذكاء الوحوش واقتحام المنزل
+      if (state.isNight) {
+        if (state.intruding) state.intrusionTimer = Math.max(0, state.intrusionTimer - dt);
+        for (const m of monsters) {
+          if (m.hp <= 0) continue;
+          m.hitCooldown = Math.max(0, m.hitCooldown - dt);
+          let tx = player.x, ty = player.y;
+          if (m.inside && state.intrusionTimer > 0) {
+            tx = bed.x + bed.w / 2;
+            ty = bed.y + bed.h / 2;
+          }
+          const ang = Math.atan2(ty - m.y, tx - m.x);
+          m.x += Math.cos(ang) * m.speed * dt;
+          m.y += Math.sin(ang) * m.speed * dt;
+
+          const dist = Math.hypot(m.x - player.x, m.y - player.y);
+          const noisy = state.micEnabled && state.micLevel > 28;
+          if (dist < m.r + player.r + 4 && m.hitCooldown <= 0) {
+            if (!state.hiding || noisy) {
+              state.hp -= noisy ? 28 : 18;
+              m.hitCooldown = 1.1;
+              showToast(noisy ? 'سمعك الوحش بسبب الصوت في الميكروفون!' : 'هاجمك وحش!');
+            }
+          }
+        }
+      }
+
+      if (state.hp <= 0) {
+        state.hp = 0;
+        endGame(false, 'سقطت في الظلام قبل الوصول إلى البوابة.');
+      }
+
+      // تحديث HUD
+      document.getElementById('hudDay').textContent = `اليوم ${state.day}/${state.maxDays}`;
+      document.getElementById('hudPhase').textContent = `${state.isNight ? 'ليل' : 'نهار'} • ${Math.ceil(state.phaseTimer)}s`;
+      document.getElementById('hudHp').textContent = `❤️ ${Math.ceil(state.hp)}`;
+      document.getElementById('hudRes').textContent = `🌲${state.wood} 🪨${state.stone} 🪢${state.rope}`;
+      document.getElementById('hudGear').textContent = `${state.hasAxe ? '🪓نعم' : '🪓لا'} 💊${state.meds} ${state.hasKey ? '🔑1' : '🔑0'}`;
+    }
+
+    function draw(now) {
+      const t = now * 0.001;
+      ctx.fillStyle = state.isNight ? '#080c11' : '#16261b';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const camX = player.x - canvas.width / 2;
+      const camY = player.y - canvas.height / 2;
+      ctx.save();
+      ctx.translate(-camX, -camY);
+
+      // البوابة
+      ctx.fillStyle = state.hasKey ? '#f5c542' : '#556070';
+      ctx.fillRect(gate.x, gate.y, gate.w, gate.h);
+      ctx.fillStyle = '#0b1118';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText('البوابة', gate.x + 26, gate.y + 29);
+
+      // البحيرة وأوراق الماء
+      ctx.fillStyle = '#164666';
+      ctx.beginPath();
+      ctx.ellipse(lake.x, lake.y, lake.rx, lake.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(170, 230, 255, 0.25)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(lake.x, lake.y, lake.rx * 0.72 + Math.sin(t * 2) * 5, lake.ry * 0.72, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      for (const l of lilies) {
+        ctx.fillStyle = '#2d7a4b';
+        ctx.beginPath();
+        ctx.arc(l.x + Math.sin(t + l.phase) * 3, l.y, l.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // المنزل
+      ctx.fillStyle = '#2b241f';
+      ctx.fillRect(house.x, house.y, house.w, house.h);
+      ctx.strokeStyle = state.intruding && state.isNight ? '#ff4d4d' : '#8c6d53';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(house.x, house.y, house.w, house.h);
+
+      // الباب والنافذة
+      ctx.fillStyle = '#0a0d12';
+      ctx.fillRect(house.door.x, house.door.y, house.door.w, house.door.h);
+      ctx.fillStyle = state.isNight ? '#ffbe55' : '#5e88a6';
+      ctx.fillRect(house.x + 24, house.y + house.h - 14, 48, 12);
+
+      // السرير والثلاجة
+      ctx.fillStyle = '#3b5998';
+      ctx.fillRect(bed.x, bed.y, bed.w, bed.h);
+      ctx.fillStyle = '#cfe8f5';
+      ctx.fillRect(fridge.x, fridge.y, fridge.w, fridge.h);
+
+      // الموارد
+      for (const r of resources) {
+        if (r.taken) continue;
+        ctx.fillStyle = r.type === 'wood' ? '#9c6644' : r.type === 'stone' ? '#8d99ae' : '#e9c46a';
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // الأشجار
+      for (const tr of trees) {
+        ctx.fillStyle = '#4a3222';
+        ctx.fillRect(tr.x - 5, tr.y + 4, 10, 14);
+        ctx.fillStyle = state.isNight ? '#13281d' : '#1f4d32';
+        ctx.beginPath();
+        ctx.arc(tr.x, tr.y, tr.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // الوحوش
+      for (const m of monsters) {
+        if (m.hp <= 0) continue;
+        ctx.fillStyle = '#c92a2a';
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillText(`HP:${m.hp}`, m.x - 16, m.y - 24);
+      }
+
+      // اللاعب
+      ctx.fillStyle = state.hiding ? '#7b61ff' : '#4fc3f7';
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // قوس الضرب
+      if (state.attackAnim > 0) {
+        ctx.strokeStyle = 'rgba(255, 90, 90, 0.85)';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(player.x, player.y, state.hasAxe ? 68 : 44, pl
